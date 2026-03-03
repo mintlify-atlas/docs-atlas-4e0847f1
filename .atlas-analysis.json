@@ -1,0 +1,129 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Miku Miku Beam",
+  "projectDescription": "A Miku-themed network stress testing tool with CLI and web interfaces",
+  "theme": "almond",
+  "primaryColor": "#00D0D0",
+  "lightColor": "#39D5D5",
+  "darkColor": "#00A0A0",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "architecture",
+              "attack-methods",
+              "proxy-configuration"
+            ]
+          },
+          {
+            "group": "Usage",
+            "pages": [
+              "cli-usage",
+              "web-interface",
+              "configuration"
+            ]
+          },
+          {
+            "group": "Attack Methods",
+            "pages": [
+              "attacks/http-flood",
+              "attacks/http-bypass",
+              "attacks/http-slowloris",
+              "attacks/tcp-flood",
+              "attacks/minecraft-ping"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/docker",
+              "deployment/production"
+            ]
+          },
+          {
+            "group": "Development",
+            "pages": [
+              "development/contributing",
+              "development/adding-attacks",
+              "development/project-structure"
+            ]
+          },
+          {
+            "group": "Help",
+            "pages": [
+              "troubleshooting",
+              "faq"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "CLI Commands",
+            "pages": [
+              "cli/attack"
+            ]
+          },
+          {
+            "group": "Server API",
+            "pages": [
+              "api/overview",
+              "api/attacks",
+              "api/configuration"
+            ]
+          },
+          {
+            "group": "Go Packages",
+            "pages": [
+              "api/engine",
+              "api/attack-workers",
+              "api/proxy"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Multi-method network stress testing (HTTP Flood, HTTP Bypass, HTTP Slowloris, TCP Flood, Minecraft Ping)",
+    "Dual interface: CLI tool and web-based interface with real-time visualization",
+    "Multi-threaded attack engine with configurable concurrency",
+    "Proxy support with automatic rotation and filtering",
+    "Real-time attack statistics and live monitoring",
+    "Docker-ready deployment with production mode",
+    "Extensible architecture for adding new attack methods",
+    "Miku-themed UI with aesthetic design"
+  ],
+  "publicApiSurface": [
+    "mmb attack [method] [target] - Launch an attack via CLI",
+    "mmb attack --duration [seconds] - Set attack duration",
+    "mmb attack --delay [ms] - Set packet delay",
+    "mmb attack --packet-size [bytes] - Set packet size",
+    "mmb attack --threads [num] - Set thread count",
+    "mmb attack --no-proxy - Run without proxies",
+    "mmb attack --verbose - Enable verbose logging",
+    "GET /attacks - List available attack methods",
+    "GET /configuration - Retrieve proxy and user-agent configuration",
+    "POST /configuration - Update proxy and user-agent configuration",
+    "Socket.IO startAttack - Start attack via web interface",
+    "Socket.IO stopAttack - Stop attack via web interface",
+    "engine.NewEngine() - Create attack engine instance",
+    "engine.Start() - Start an attack with given parameters",
+    "engine.Stop() - Stop a running attack",
+    "AttackWorker.Fire() - Execute a single attack payload"
+  ]
+}
