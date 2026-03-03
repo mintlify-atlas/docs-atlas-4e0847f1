@@ -1,0 +1,519 @@
+---
+title: Proxy Configuration
+description: How to configure and use proxies with Miku Miku Beam
+---
+
+## Overview
+
+Miku Miku Beam supports multiple proxy protocols for routing attack traffic. Proxies are loaded from a text file and randomly distributed across worker threads.
+
+## Supported Protocols
+
+<CardGroup cols={2}>
+  <Card title="HTTP/HTTPS" icon="globe">
+    Layer 7 proxies using HTTP CONNECT tunneling
+  </Card>
+  <Card title="SOCKS4" icon="network-wired">
+    Layer 4 proxies for TCP connections
+  </Card>
+  <Card title="SOCKS5" icon="network-wired">
+    Layer 4 proxies with authentication support
+  </Card>
+</CardGroup>
+
+---
+
+## Proxy File Format
+
+Proxies are loaded from a text file (default: `data/proxies.txt`). Each line represents one proxy.
+
+### Format Syntax
+
+```
+[protocol://][username:password@]host:port
+```
+
+### Examples
+
+```text
+# HTTP proxy without auth
+http://proxy.example.com:8080
+
+# HTTPS proxy with authentication
+https://user:pass@secure-proxy.com:8443
+
+# SOCKS5 with auth
+socks5://admin:secret@socks-server.net:1080
+
+# SOCKS4 (no auth support)
+socks4://socks4-proxy.org:1080
+
+# Implicit protocol (defaults to HTTP)
+192.168.1.100:3128
+
+# No port specified (defaults to 8080)
+proxy.local
+```
+
+### Comments and Empty Lines
+
+```text
+# This is a comment
+http://proxy1.example.com:8080
+
+# Empty lines are ignored
+http://proxy2.example.com:8080
+
+# Another proxy
+socks5://user:pass@proxy3.example.com:1080
+```
+
+<Info>
+Lines starting with `#` are treated as comments and ignored during parsing.
+</Info>
+
+---
+
+## Proxy Parsing
+
+Location: `internal/proxy/loader.go`
+
+### Loading Process
+
+```go
+func LoadProxies(path string) ([]engine.Proxy, error)
+```
+
+**Steps**:
+1. Open file and scan line-by-line
+2. Skip empty lines and comments
+3. Parse protocol (defaults to `http` if not specified)
+4. Extract authentication credentials if present
+5. Split host and port
+6. Create `Proxy` struct
+
+### Proxy Structure
+
+```go
+type Proxy struct {
+    Username string  // Empty if no auth
+    Password string  // Empty if no auth
+    Protocol string  // "http", "https", "socks4", "socks5"
+    Host     string  // IP address or hostname
+    Port     int     // Port number (default: 8080)
+}
+```
+
+### Default Values
+
+| Component | Default Value |
+|-----------|---------------|
+| Protocol | `http` |
+| Port | `8080` |
+| Username | `` (empty) |
+| Password | `` (empty) |
+
+---
+
+## Protocol-Specific Behavior
+
+### HTTP/HTTPS Proxies
+
+**Implementation**: Uses Go's `net/http` proxy support with CONNECT tunneling.
+
+```go
+proxyURL := &url.URL{
+    Scheme: p.Protocol,
+    Host:   net.JoinHostPort(p.Host, strconv.Itoa(p.Port)),
+}
+if p.Username != "" {
+    proxyURL.User = url.UserPassword(p.Username, p.Password)
+}
+transport.Proxy = http.ProxyURL(proxyURL)
+```
+
+**Authentication**: Basic auth with Base64 encoding
+
+```go
+token := base64.StdEncoding.EncodeToString([]byte(p.Username + ":" + p.Password))
+transport.ProxyConnectHeader.Set("Proxy-Authorization", "Basic "+token)
+```
+
+**CONNECT Request Example**:
+```http
+CONNECT target.com:443 HTTP/1.1
+Host: target.com:443
+Proxy-Authorization: Basic dXNlcjpwYXNz
+Proxy-Connection: Keep-Alive
+```
+
+### SOCKS4/SOCKS5 Proxies
+
+**Implementation**: Uses `h12.io/socks` library for SOCKS protocol handling.
+
+```go
+proxyAddr := p.Protocol + "://" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+dialSocks := socks.Dial(proxyAddr)
+transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+    return dialSocks(network, address)
+}
+```
+
+**Key Differences**:
+
+| Feature | SOCKS4 | SOCKS5 |
+|---------|--------|--------|
+| Authentication | ❌ | ✅ |
+| UDP Support | ❌ | ✅ |
+| IPv6 Support | ❌ | ✅ |
+| DNS Resolution | Client-side | Proxy-side (optional) |
+
+<Note>
+SOCKS proxies provide lower-level control and are required for Layer 4 attacks (TCP Flood, Slowloris, Minecraft Ping).
+</Note>
+
+---
+
+## Method-Based Filtering
+
+Proxies are automatically filtered based on attack method compatibility.
+
+### Filter Rules
+
+Location: `internal/proxy/loader.go:72`
+
+```go
+allowed := map[engine.AttackKind]map[string]bool{
+    engine.AttackHTTPFlood:     {"http": true, "https": true, "socks4": true, "socks5": true},
+    engine.AttackHTTPBypass:    {"http": true, "https": true, "socks4": true, "socks5": true},
+    engine.AttackHTTPSlowloris: {"socks4": true, "socks5": true},
+    engine.AttackTCPFlood:      {"socks4": true, "socks5": true},
+    engine.AttackMinecraftPing: {"socks4": true, "socks5": true},
+}
+```
+
+### Why Layer 4 Attacks Require SOCKS
+
+HTTP/HTTPS proxies work at Layer 7 and only support HTTP protocol. Methods that need raw TCP control (Slowloris, TCP Flood, Minecraft Ping) require SOCKS proxies for direct TCP socket access.
+
+<Warning>
+If you load only HTTP/HTTPS proxies and use a Layer 4 attack method, filtering will result in zero usable proxies.
+</Warning>
+
+---
+
+## Proxy Distribution
+
+Location: `internal/engine/engine.go:179`
+
+### Random Selection
+
+For each packet dispatch, a random proxy is selected:
+
+```go
+var p Proxy
+if proxyCount > 0 {
+    p = proxies[rand.Intn(proxyCount)]
+}
+```
+
+### Load Distribution
+
+With multiple threads and high packet rates, proxies receive roughly equal distribution:
+
+```
+Thread 0: [Proxy 3] [Proxy 1] [Proxy 5] [Proxy 2] ...
+Thread 1: [Proxy 2] [Proxy 4] [Proxy 1] [Proxy 3] ...
+Thread 2: [Proxy 5] [Proxy 2] [Proxy 4] [Proxy 1] ...
+...
+```
+
+<Info>
+Random selection prevents predictable patterns but doesn't guarantee perfect balance. With enough packets, distribution approaches uniform.
+</Info>
+
+---
+
+## HTTP Client Configuration
+
+Location: `internal/netutil/httpdial.go`
+
+### Client Settings
+
+```go
+func DialedHTTPClient(p core.Proxy, timeout time.Duration, maxRedirects int) *http.Client
+```
+
+**Default Values**:
+- **Timeout**: 5-6 seconds (method-dependent)
+- **Max Redirects**: 3
+- **TLS Verification**: Disabled (`InsecureSkipVerify: true`)
+- **Keep-Alive**: Enabled via `Connection: keep-alive` header
+
+### TLS Configuration
+
+```go
+transport := &http.Transport{
+    TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+}
+```
+
+<Warning>
+TLS certificate verification is disabled for all connections. This is intentional for stress testing but should never be used in production client code.
+</Warning>
+
+---
+
+## TCP Connection Handling
+
+Location: `internal/netutil/tcpdial.go`
+
+### Connection Flow
+
+```go
+func DialedTCPClient(
+    ctx context.Context,
+    scheme string,      // "tcp" or "tls"
+    host string,
+    port int,
+    p *core.Proxy       // nil for direct connection
+) (net.Conn, error)
+```
+
+### HTTP CONNECT Tunneling
+
+For HTTP/HTTPS proxies with TCP targets:
+
+**1. Connect to proxy**:
+```go
+proxyAddr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+conn, err := base(ctx, "tcp", proxyAddr)
+```
+
+**2. Send CONNECT request**:
+```http
+CONNECT target.com:443 HTTP/1.1
+Host: target.com:443
+Proxy-Connection: Keep-Alive
+Proxy-Authorization: Basic <base64_credentials>
+```
+
+**3. Parse response**:
+```go
+line, err := br.ReadString('\n')
+if !strings.HasPrefix(line, "HTTP/1.1 200") {
+    return nil, errors.New("proxy connect failed")
+}
+```
+
+**4. Drain headers and use established tunnel**
+
+### TLS Wrapping
+
+```go
+if scheme == "tls" {
+    tlsConn := tls.Client(c, &tls.Config{
+        ServerName:         host,
+        InsecureSkipVerify: true,
+    })
+    return tlsConn, nil
+}
+```
+
+TLS is applied AFTER proxy tunneling, encrypting traffic between client and target (not proxy).
+
+---
+
+## User Agent Rotation
+
+While not strictly proxy-related, user agents are distributed similarly.
+
+### Loading User Agents
+
+Location: `internal/proxy/loader.go:54`
+
+```go
+func LoadUserAgents(path string) ([]string, error)
+```
+
+**File format** (default: `data/uas.txt`):
+```text
+# Modern browsers
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36...
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)...
+Mozilla/5.0 (X11; Linux x86_64)...
+
+# Mobile browsers
+Mozilla/5.0 (iPhone; CPU iPhone OS 14_6 like Mac OS X)...
+```
+
+### Random Selection
+
+```go
+var ua string
+if uaCount > 0 {
+    ua = userAgents[rand.Intn(uaCount)]
+}
+```
+
+Each packet gets a random user agent, independent of proxy selection.
+
+---
+
+## Configuration Reference
+
+### config.toml
+
+```toml
+# Proxy configuration file path
+proxies_file = "data/proxies.txt"
+
+# User agent list file path
+user_agents_file = "data/uas.txt"
+
+# Web server port (for GUI)
+server_port = 3000
+
+# CORS allowed origin
+allowed_origin = "http://localhost:5173"
+```
+
+### Path Resolution
+
+```go
+func ResolvePath(baseDir, p string) string
+```
+
+- **Absolute paths**: Used as-is
+- **Relative paths**: Resolved from `baseDir` (or current working directory)
+
+Example:
+- Config: `proxies_file = "data/proxies.txt"`
+- Base dir: `/home/user/mikumikubeam`
+- Resolved: `/home/user/mikumikubeam/data/proxies.txt`
+
+---
+
+## Best Practices
+
+### Proxy Selection
+
+<Card title="Match Proxy Type to Attack Method" icon="check">
+  - Use SOCKS proxies for Layer 4 attacks
+  - HTTP/HTTPS proxies work for HTTP Flood and Bypass
+  - Mix both types for maximum flexibility
+</Card>
+
+### Performance
+
+<Card title="Optimize Proxy Count" icon="gauge">
+  - More proxies = better distribution
+  - Dead proxies waste threads (timeouts reduce throughput)
+  - Test proxies before using in attacks
+</Card>
+
+### Security
+
+<Card title="Protect Credentials" icon="lock">
+  - Store proxy files outside version control
+  - Use restrictive file permissions (chmod 600)
+  - Avoid plain-text credentials when possible
+</Card>
+
+### Testing
+
+<Card title="Validate Proxy List" icon="vial">
+  - Test connectivity before attacks
+  - Check protocol compatibility with attack method
+  - Monitor for proxy failures during attacks
+</Card>
+
+---
+
+## Troubleshooting
+
+### No Proxies Loaded
+
+**Symptom**: Attack runs but uses direct connection
+
+**Causes**:
+- File path incorrect
+- All lines commented or empty
+- File doesn't exist (silently ignored)
+
+**Solution**: Check file path and format
+
+### Zero Usable Proxies
+
+**Symptom**: Attack starts but no traffic generated
+
+**Causes**:
+- Proxy protocol incompatible with attack method
+- All proxies filtered out
+
+**Solution**: Use SOCKS proxies for Layer 4 attacks
+
+### Slow Attack Rate
+
+**Symptom**: Packets/second lower than expected
+
+**Causes**:
+- Proxy timeouts (dead proxies)
+- High latency proxies
+- Authentication failures
+
+**Solution**: Remove slow/dead proxies, test connectivity
+
+### Authentication Failures
+
+**Symptom**: Connections fail with 407 Proxy Authentication Required
+
+**Causes**:
+- Incorrect username/password
+- Special characters not URL-encoded
+
+**Solution**: Verify credentials, escape special characters
+
+---
+
+## Example Configurations
+
+### Mixed Protocol Setup
+
+```text
+# data/proxies.txt
+
+# HTTP proxies (for HTTP Flood/Bypass)
+http://proxy1.example.com:8080
+http://proxy2.example.com:3128
+
+# SOCKS5 proxies (for all attack types)
+socks5://user:pass@socks1.example.com:1080
+socks5://admin:secret@socks2.example.com:1080
+
+# SOCKS4 proxies (no auth)
+socks4://socks3.example.com:1080
+```
+
+### High-Performance Setup
+
+```text
+# 100+ proxies for maximum distribution
+http://pool1.provider.com:8080
+http://pool2.provider.com:8080
+# ... (98 more)
+```
+
+### Authenticated Enterprise Proxies
+
+```text
+# Corporate proxy with auth
+http://employee:company_pass@corporate-proxy.internal:3128
+```
+
+### Testing Setup (No Proxies)
+
+```text
+# Empty file or all commented - uses direct connection
+# Useful for local testing
+```
